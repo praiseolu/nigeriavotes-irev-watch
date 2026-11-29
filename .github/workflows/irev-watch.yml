@@ -1,0 +1,37 @@
+name: IReV coverage watch
+
+# Runs daily and can be run by hand from the Actions tab.
+on:
+  schedule:
+    - cron: "33 6 * * *"      # 06:33 UTC daily (jittered off the hour)
+  workflow_dispatch:           # manual "Run workflow" button
+
+permissions:
+  contents: write              # lets the job commit the new snapshot back
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    env:
+      IREV_STATES: OYO         # change to "ALL" or "OYO,LAGOS" to widen scope
+      IREV_BATCH: "28112026"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Pull current coverage
+        run: python fetch_irev.py
+
+      - name: Diff against the previous snapshot
+        run: python diff_report.py
+
+      - name: Commit snapshot + report
+        run: |
+          git config user.name  "irev-watch"
+          git config user.email "irev-watch@users.noreply.github.com"
+          git add snapshots/ report_latest.md download_list.txt
+          git commit -m "coverage snapshot $(date -u +%F)" || echo "no change to commit"
+          git push
