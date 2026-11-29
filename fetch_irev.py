@@ -68,6 +68,27 @@ FIELDS = {
     "doc_time":     ["updated_at", "updatedAt", "uploaded_at", "uploadedAt", "created_at"],
 }
 
+NAME_KEYS = ["name", "state_name", "stateName", "title", "text", "label", "value",
+             "code", "pu_code", "puCode"]
+
+def as_text(v):
+    """Coerce a picked value to a string. IReV returns some fields as nested
+    objects (e.g. state = {id, name, ...}); drill for a readable name."""
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return v
+    if isinstance(v, dict):
+        for k in NAME_KEYS:
+            if isinstance(v.get(k), str) and v[k]:
+                return v[k]
+        # fall back to the first string value in the object
+        for val in v.values():
+            if isinstance(val, str) and val:
+                return val
+        return None
+    return str(v)
+
 def pick(obj, key):
     """Return obj[<first candidate present>] for a logical FIELDS key, else None."""
     if not isinstance(obj, dict):
@@ -76,6 +97,9 @@ def pick(obj, key):
         if cand in obj and obj[cand] not in (None, ""):
             return obj[cand]
     return None
+
+def pick_text(obj, key):
+    return as_text(pick(obj, key))
 
 # ---------------------------------------------------------------------------
 # HTTP with small retry
@@ -160,12 +184,16 @@ def want_state(name):
 def run():
     os.makedirs(OUTDIR, exist_ok=True)
     els = list_elections()
+    if els:                # one-time shape dump to the log, for confirming field names
+        print("DEBUG election[0] keys:", list(els[0].keys()) if isinstance(els[0], dict) else type(els[0]), file=sys.stderr)
+        print("DEBUG election[0]:", json.dumps(els[0])[:700], file=sys.stderr)
     coverage = {}          # "pucode|type" -> upload time or ""
     places = {}            # "pucode|type" -> "PU name | ward | lga | state" (for readable reports)
     dl = []                # (relpath, url) for uploaded sheets
     n_pu = n_up = 0
+    dumped_pu = False
     for e in els:
-        est = pick(e, "election_state")
+        est = pick_text(e, "election_state")
         # If the election carries a state and it's out of scope, skip its PUs (saves work).
         if est is not None and not want_state(est):
             continue
@@ -173,21 +201,25 @@ def run():
         if eid is None:
             continue
         for p in list_pus(eid):
-            st = pick(p, "pu_state") or est
+            if not dumped_pu:  # one-time PU shape dump
+                print("DEBUG pu[0] keys:", list(p.keys()) if isinstance(p, dict) else type(p), file=sys.stderr)
+                print("DEBUG pu[0]:", json.dumps(p)[:900], file=sys.stderr)
+                dumped_pu = True
+            st = pick_text(p, "pu_state") or est
             if not want_state(st):
                 continue
-            code = pick(p, "pu_code"); typ = pick(p, "pu_type")
+            code = pick_text(p, "pu_code"); typ = pick_text(p, "pu_type")
             if not code or not typ:
                 continue
             n_pu += 1
             doc = pick(p, "document")
-            url = pick(doc, "doc_url") if isinstance(doc, dict) else None
-            tim = pick(doc, "doc_time") if isinstance(doc, dict) else None
+            url = as_text(pick(doc, "doc_url")) if isinstance(doc, dict) else None
+            tim = as_text(pick(doc, "doc_time")) if isinstance(doc, dict) else None
             key = f"{code}|{typ}"
             coverage[key] = tim or ""
             places[key] = " | ".join(str(x) for x in (
-                pick(p, "pu_name") or "", pick(p, "pu_ward") or "",
-                pick(p, "pu_lga") or "", (st or "")))
+                pick_text(p, "pu_name") or "", pick_text(p, "pu_ward") or "",
+                pick_text(p, "pu_lga") or "", (st or "")))
             if url:
                 n_up += 1
                 uuid = os.path.splitext(os.path.basename(url))[0]
