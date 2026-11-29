@@ -101,6 +101,24 @@ def pick(obj, key):
 def pick_text(obj, key):
     return as_text(pick(obj, key))
 
+def pu_type_of(p):
+    """A polling unit has no election-type field of its own; the type lives in its
+    nested `election` object (onModel / full_name). Normalise to the slot names."""
+    el = p.get("election")
+    if isinstance(el, dict):
+        blob = f"{el.get('onModel') or ''} {el.get('full_name') or ''}"
+        if "Senat" in blob:
+            return "Senatorial"
+        if "Federal" in blob or "Constituency" in blob:
+            return "Federal Constituency"
+        if "President" in blob:
+            return "Presidential"
+        if "Governor" in blob:
+            return "Governorship"
+        if el.get("onModel"):
+            return str(el["onModel"])
+    return pick_text(p, "pu_type")   # fallback to any top-level field
+
 # ---------------------------------------------------------------------------
 # HTTP with small retry
 # ---------------------------------------------------------------------------
@@ -205,14 +223,17 @@ def run():
                 print("DEBUG pu[0] keys:", list(p.keys()) if isinstance(p, dict) else type(p), file=sys.stderr)
                 print("DEBUG pu[0]:", json.dumps(p)[:900], file=sys.stderr)
                 dumped_pu = True
-            st = pick_text(p, "pu_state") or est
+            st = est or pick_text(p, "pu_state")   # the election's state is reliable; the PU's is an id
             if not want_state(st):
                 continue
-            code = pick_text(p, "pu_code"); typ = pick_text(p, "pu_type")
+            code = pick_text(p, "pu_code"); typ = pu_type_of(p)
             if not code or not typ:
                 continue
             n_pu += 1
             doc = pick(p, "document")
+            if isinstance(doc, dict) and not globals().get("_dumped_doc"):
+                print("DEBUG document:", json.dumps(doc)[:500], file=sys.stderr)
+                globals()["_dumped_doc"] = True
             url = as_text(pick(doc, "doc_url")) if isinstance(doc, dict) else None
             tim = as_text(pick(doc, "doc_time")) if isinstance(doc, dict) else None
             key = f"{code}|{typ}"
