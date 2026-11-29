@@ -9,6 +9,10 @@ on:
       states:
         description: "States to pull — ALL, or a comma list like OYO or OYO,LAGOS"
         default: "ALL"
+      fetch_sheets:
+        description: "Also download the new scanned sheets as a bundle (slow — leave off for a quick coverage check)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write              # commit the new snapshot back
@@ -32,6 +36,29 @@ jobs:
 
       - name: Diff against the previous snapshot
         run: python diff_report.py
+
+      - name: Download newly-uploaded sheets
+        if: ${{ github.event.inputs.fetch_sheets == 'true' }}
+        run: |
+          mkdir -p sheets
+          git show HEAD:download_list.txt > prev_list.txt 2>/dev/null || true
+          comm -23 <(sort -u download_list.txt) <(sort -u prev_list.txt 2>/dev/null || true) | head -n 1500 > new_list.txt
+          echo "new sheets to fetch: $(wc -l < new_list.txt)"
+          n=0
+          while IFS=$'\t' read -r rel url; do
+            [ -z "$url" ] && continue
+            mkdir -p "sheets/$(dirname "$rel")"
+            curl -fsSL --max-time 40 "$url" -o "sheets/$rel" && n=$((n+1)) || true
+          done < new_list.txt
+          echo "downloaded $n sheets into sheets/"
+
+      - name: Upload the new sheets as a downloadable bundle
+        if: ${{ github.event.inputs.fetch_sheets == 'true' && hashFiles('sheets/**') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: irev-sheets-${{ github.run_number }}
+          path: sheets/
+          retention-days: 14
 
       - name: Keep only the 14 most recent dated snapshots
         run: |
