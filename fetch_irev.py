@@ -202,14 +202,10 @@ def want_state(name):
 def run():
     os.makedirs(OUTDIR, exist_ok=True)
     els = list_elections()
-    if els:                # one-time shape dump to the log, for confirming field names
-        print("DEBUG election[0] keys:", list(els[0].keys()) if isinstance(els[0], dict) else type(els[0]), file=sys.stderr)
-        print("DEBUG election[0]:", json.dumps(els[0])[:700], file=sys.stderr)
-    coverage = {}          # "pucode|type" -> upload time or ""
-    places = {}            # "pucode|type" -> "PU name | ward | lga | state" (for readable reports)
+    coverage = {}          # "pucode|type" -> upload time (ONLY uploaded slots, to stay lean at nationwide scale)
+    places = {}            # "pucode|type" -> "PU name | ward | lga | state" (uploaded slots only)
     dl = []                # (relpath, url) for uploaded sheets
     n_pu = n_up = 0
-    dumped_pu = False
     for e in els:
         est = pick_text(e, "election_state")
         # If the election carries a state and it's out of scope, skip its PUs (saves work).
@@ -219,10 +215,6 @@ def run():
         if eid is None:
             continue
         for p in list_pus(eid):
-            if not dumped_pu:  # one-time PU shape dump
-                print("DEBUG pu[0] keys:", list(p.keys()) if isinstance(p, dict) else type(p), file=sys.stderr)
-                print("DEBUG pu[0]:", json.dumps(p)[:900], file=sys.stderr)
-                dumped_pu = True
             st = est or pick_text(p, "pu_state")   # the election's state is reliable; the PU's is an id
             if not want_state(st):
                 continue
@@ -231,25 +223,23 @@ def run():
                 continue
             n_pu += 1
             doc = pick(p, "document")
-            if isinstance(doc, dict) and not globals().get("_dumped_doc"):
-                print("DEBUG document:", json.dumps(doc)[:500], file=sys.stderr)
-                globals()["_dumped_doc"] = True
             url = as_text(pick(doc, "doc_url")) if isinstance(doc, dict) else None
+            if not url:
+                continue                           # store ONLY uploaded slots (keeps the snapshot lean nationwide)
             tim = as_text(pick(doc, "doc_time")) if isinstance(doc, dict) else None
             key = f"{code}|{typ}"
-            coverage[key] = tim or ""
+            n_up += 1
+            coverage[key] = tim or "uploaded"      # always truthy; the timestamp when known
             places[key] = " | ".join(str(x) for x in (
                 pick_text(p, "pu_name") or "", pick_text(p, "pu_ward") or "",
                 pick_text(p, "pu_lga") or "", (st or "")))
-            if url:
-                n_up += 1
-                uuid = os.path.splitext(os.path.basename(url))[0]
-                rel = f"irev_sheets/{(st or 'UNKNOWN').upper()}/{uuid}.jpg.jpg"   # matches the notebook
-                dl.append((rel, url))
+            uuid = os.path.splitext(os.path.basename(url))[0]
+            rel = f"irev_sheets/{(st or 'UNKNOWN').upper()}/{uuid}.jpg.jpg"   # matches the notebook
+            dl.append((rel, url))
 
     now = datetime.now(timezone.utc).isoformat()
     snap = {"generated": now, "batch": BATCH, "states": STATES,
-            "slots": len(coverage), "uploaded": n_up,
+            "slots": n_pu, "uploaded": n_up,       # slots = all PUs seen; uploaded = those with a sheet
             "coverage": coverage, "places": places}
     latest = os.path.join(OUTDIR, "latest.json")
     dated  = os.path.join(OUTDIR, datetime.now(timezone.utc).strftime("%Y-%m-%d") + ".json")

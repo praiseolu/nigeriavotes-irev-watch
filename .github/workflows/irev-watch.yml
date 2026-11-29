@@ -7,13 +7,14 @@ on:
   workflow_dispatch:           # manual "Run workflow" button
 
 permissions:
-  contents: write              # lets the job commit the new snapshot back
+  contents: write              # commit the new snapshot back
+  issues: write                # open an alert issue when new units upload
 
 jobs:
   watch:
     runs-on: ubuntu-latest
     env:
-      IREV_STATES: OYO         # change to "ALL" or "OYO,LAGOS" to widen scope
+      IREV_STATES: ALL         # every state + FCT. Narrow to e.g. "OYO" or "OYO,LAGOS" to watch fewer.
       IREV_BATCH: "28112026"
     steps:
       - uses: actions/checkout@v4
@@ -28,10 +29,27 @@ jobs:
       - name: Diff against the previous snapshot
         run: python diff_report.py
 
+      - name: Keep only the 14 most recent dated snapshots
+        run: |
+          ls -1 snapshots/20*.json 2>/dev/null | sort | head -n -14 | xargs -r rm -f
+          echo "snapshots kept: $(ls -1 snapshots/20*.json 2>/dev/null | wc -l)"
+
       - name: Commit snapshot + report
         run: |
           git config user.name  "irev-watch"
           git config user.email "irev-watch@users.noreply.github.com"
-          git add snapshots/ report_latest.md download_list.txt
+          git add -A snapshots/ report_latest.md download_list.txt
           git commit -m "coverage snapshot $(date -u +%F)" || echo "no change to commit"
           git push
+
+      - name: Alert on new uploads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          N=$(grep -oP 'New uploads since last check: \K[0-9]+' report_latest.md || echo 0)
+          echo "new uploads: $N"
+          if [ "${N:-0}" -gt 0 ]; then
+            gh issue create \
+              --title "IReV: $N new polling unit(s) uploaded — $(date -u +%F)" \
+              --body-file report_latest.md
+          fi

@@ -35,10 +35,11 @@ def main():
     cur = load(cur_path)
     cur_cov = cur["coverage"]; places = cur.get("places", {})
     up_now = sum(1 for v in cur_cov.values() if v)
+    total = cur.get("slots", len(cur_cov))
 
     lines = [f"# IReV coverage — {cur['states']} — {cur['generated'][:16]}Z", ""]
     if not prev_path:
-        lines += [f"First snapshot. {up_now} of {len(cur_cov)} slots have an uploaded sheet.",
+        lines += [f"First snapshot. {up_now} of {total} slots have an uploaded sheet.",
                   "No previous snapshot to compare against yet — the diff starts tomorrow."]
         print("\n".join(lines[2:]))
     else:
