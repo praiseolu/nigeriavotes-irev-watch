@@ -5,6 +5,10 @@ on:
   schedule:
     - cron: "33 6 * * *"      # 06:33 UTC daily (jittered off the hour)
   workflow_dispatch:           # manual "Run workflow" button
+    inputs:
+      states:
+        description: "States to pull — ALL, or a comma list like OYO or OYO,LAGOS"
+        default: "ALL"
 
 permissions:
   contents: write              # commit the new snapshot back
@@ -14,7 +18,7 @@ jobs:
   watch:
     runs-on: ubuntu-latest
     env:
-      IREV_STATES: ALL         # every state + FCT. Narrow to e.g. "OYO" or "OYO,LAGOS" to watch fewer.
+      IREV_STATES: ${{ github.event.inputs.states || 'ALL' }}
       IREV_BATCH: "28112026"
     steps:
       - uses: actions/checkout@v4
