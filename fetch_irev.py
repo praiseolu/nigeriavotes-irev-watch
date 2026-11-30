@@ -205,6 +205,7 @@ def run():
     coverage = {}          # "pucode|type" -> upload time (ONLY uploaded slots, to stay lean at nationwide scale)
     places = {}            # "pucode|type" -> "PU name | ward | lga | state" (uploaded slots only)
     dl = []                # (relpath, url) for uploaded sheets
+    docs = {}              # "pucode|type" -> EC8A image url (so the workspace can show each sheet)
     n_pu = n_up = 0
     for e in els:
         est = pick_text(e, "election_state")
@@ -236,11 +237,12 @@ def run():
             uuid = os.path.splitext(os.path.basename(url))[0]
             rel = f"irev_sheets/{(st or 'UNKNOWN').upper()}/{uuid}.jpg.jpg"   # matches the notebook
             dl.append((rel, url))
+            docs[key] = url
 
     now = datetime.now(timezone.utc).isoformat()
     snap = {"generated": now, "batch": BATCH, "states": STATES,
             "slots": n_pu, "uploaded": n_up,       # slots = all PUs seen; uploaded = those with a sheet
-            "coverage": coverage, "places": places}
+            "coverage": coverage, "places": places, "docs": docs}
     latest = os.path.join(OUTDIR, "latest.json")
     dated  = os.path.join(OUTDIR, datetime.now(timezone.utc).strftime("%Y-%m-%d") + ".json")
     for path in (latest, dated):
