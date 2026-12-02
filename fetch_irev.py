@@ -1,127 +1,50 @@
 #!/usr/bin/env python3
 """
-fetch_irev.py — pull current IReV upload coverage for the mock (or live) election
-and write a dated snapshot. Runs on any machine with open internet: Google Colab,
-a GitHub Actions runner, a laptop. It does NOT need Claude's cloud environment
-(that one is blocked from INEC's servers) and it does NOT touch your own computer.
+fetch_irev.py - pull current IReV coverage for the mock (or live) election and
+write a dated snapshot. Runs on any machine with open internet (GitHub Actions,
+Colab, a laptop); it does NOT need Claude's cloud environment (that one is
+blocked from INEC's servers).
 
-What it does, each run:
-  1. Lists the elections in the batch from the IReV API.
-  2. For each election in scope, lists its polling units and reads, per PU:
-     the PU code, election type, place names, and the uploaded sheet's URL +
-     upload timestamp (document.updated_at).
-  3. Writes two files into ./snapshots/ :
-        latest.json          — the current coverage map
-        <YYYY-MM-DD>.json     — a dated copy (so we can diff day to day)
-  4. Writes ./download_list.txt (one "relpath<TAB>url" per uploaded sheet),
-     the same format your Colab downloader already reads, so the image-grab
-     step is unchanged.
+WHAT CHANGED (2 Dec 2026) - and why:
+  The old version listed elections from the GLOBAL endpoint
+  `/elections?batch=<BATCH>`, which the API silently CAPS AT 400 ROWS. The
+  28112026 mock actually has ~470 Senatorial+FC elections across all 37 states,
+  so the cap dropped whole states (Abia, Adamawa, Akwa Ibom, Anambra, Bauchi
+  fell entirely outside the 400; Bayelsa was clipped). That made coverage look
+  complete when it wasn't.
 
-Coverage map shape (what the diff keys on):
-    "coverage": { "<PU code>|<election type>": "<upload time or ''>", ... }
-  An empty string means that slot has NOT uploaded a sheet yet.
+  Fix: iterate PER STATE (`/elections?state_id=1..37`), which is NOT capped, and
+  filter each state's elections to the current batch. The batch is DISCOVERED
+  (not hardcoded) so a new mock/live batch is picked up automatically. The
+  nationwide Presidential election (indexed under state_id=1 and listing every
+  PU in the country) is excluded - coverage is Senatorial + Federal Constituency
+  only, matching how the workspace reads it.
 
--------------------------------------------------------------------------------
-HONEST NOTE on field names
--------------------------------------------------------------------------------
-The image-download format is lifted straight from your working notebook, so that
-half is proven. The API-reading half is rebuilt from the documented endpoints and
-from the data we already parsed successfully on 28 Nov — but this script has never
-run against the live API from here (Claude's environment can't reach it). So the
-JSON field names are gathered in FIELDS below, in ONE place. Run once with
-`--probe` first: it prints the real shape of one election and one PU so any name
-can be corrected in seconds before the first full run.
+Coverage map shape (unchanged, what diff_report keys on):
+    "coverage": { "<PU code>|<type>": "<upload time or ''>", ... }
+  '' means that designated slot has NOT uploaded a sheet yet. Every DESIGNATED
+  slot is present (uploaded or not), so len(coverage) == designated total.
+  Types are "Senatorial" and "Federal Constituency" (the tokens the workspace
+  joins on).
 """
 
 import os, sys, json, time, urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 
-# ---------------------------------------------------------------------------
-# Config (override with environment variables in the GitHub Action or Colab)
-# ---------------------------------------------------------------------------
-API      = os.environ.get("IREV_API", "https://dolphin-app-sleqh.ondigitalocean.app/api/v1")
-BATCH    = os.environ.get("IREV_BATCH", "28112026")
-# Comma-separated state names to keep (upper-case, as the API returns them),
-# or "ALL" for every state. Defaults to Oyo only, which is what we watch today.
-STATES   = os.environ.get("IREV_STATES", "OYO").upper()
-OUTDIR   = os.environ.get("IREV_OUTDIR", os.path.join(os.path.dirname(__file__), "snapshots"))
-LISTOUT  = os.environ.get("IREV_LIST",  os.path.join(os.path.dirname(__file__), "download_list.txt"))
-UA       = {"User-Agent": "Mozilla/5.0 (NigeriaVotes coverage watch; civic transparency)"}
-TIMEOUT  = 60
+API     = os.environ.get("IREV_API", "https://dolphin-app-sleqh.ondigitalocean.app/api/v1")
+BATCH   = os.environ.get("IREV_BATCH", "").strip()   # blank => auto-discover
+OUTDIR  = os.environ.get("IREV_OUTDIR", os.path.join(os.path.dirname(__file__), "snapshots"))
+LISTOUT = os.environ.get("IREV_LIST",  os.path.join(os.path.dirname(__file__), "download_list.txt"))
+UA      = {"User-Agent": "Mozilla/5.0 (NigeriaVotes coverage watch; civic transparency)"}
+TIMEOUT = 60
+WORKERS = 16
 
-# ---------------------------------------------------------------------------
-# Field map — the ONLY place JSON key names live. Fix here after --probe.
-# Each entry is a list of candidate keys; the first one present on the object wins.
-# ---------------------------------------------------------------------------
-FIELDS = {
-    "election_id":  ["id", "_id", "electionId"],
-    "election_state": ["state", "state_name", "stateName"],   # may be absent; then we filter per-PU
-    "pu_code":      ["pu_code", "puCode", "code", "pollingUnitCode"],
-    "pu_type":      ["type", "election_type", "electionType", "category"],
-    "pu_state":     ["state", "state_name", "stateName"],
-    "pu_consti":    ["constituency", "senatorial_district", "election_name", "name"],
-    "pu_lga":       ["lga", "lga_name", "lgaName"],
-    "pu_ward":      ["ward", "ward_name", "wardName"],
-    "pu_name":      ["pu_name", "puName", "name", "polling_unit"],
-    "document":     ["document", "doc", "result", "sheet"],
-    "doc_url":      ["url", "file", "path", "document_url"],
-    "doc_time":     ["updated_at", "updatedAt", "uploaded_at", "uploadedAt", "created_at"],
-}
+# onModel -> the type token the workspace joins coverage on. Presidential is
+# dropped (nationwide contest, not part of the state coverage universe).
+TYPE_MAP = {"FederalConstituency": "Federal Constituency", "SenatorialDistrict": "Senatorial"}
 
-NAME_KEYS = ["name", "state_name", "stateName", "title", "text", "label", "value",
-             "code", "pu_code", "puCode"]
 
-def as_text(v):
-    """Coerce a picked value to a string. IReV returns some fields as nested
-    objects (e.g. state = {id, name, ...}); drill for a readable name."""
-    if v is None:
-        return None
-    if isinstance(v, str):
-        return v
-    if isinstance(v, dict):
-        for k in NAME_KEYS:
-            if isinstance(v.get(k), str) and v[k]:
-                return v[k]
-        # fall back to the first string value in the object
-        for val in v.values():
-            if isinstance(val, str) and val:
-                return val
-        return None
-    return str(v)
-
-def pick(obj, key):
-    """Return obj[<first candidate present>] for a logical FIELDS key, else None."""
-    if not isinstance(obj, dict):
-        return None
-    for cand in FIELDS[key]:
-        if cand in obj and obj[cand] not in (None, ""):
-            return obj[cand]
-    return None
-
-def pick_text(obj, key):
-    return as_text(pick(obj, key))
-
-def pu_type_of(p):
-    """A polling unit has no election-type field of its own; the type lives in its
-    nested `election` object (onModel / full_name). Normalise to the slot names."""
-    el = p.get("election")
-    if isinstance(el, dict):
-        blob = f"{el.get('onModel') or ''} {el.get('full_name') or ''}"
-        if "Senat" in blob:
-            return "Senatorial"
-        if "Federal" in blob or "Constituency" in blob:
-            return "Federal Constituency"
-        if "President" in blob:
-            return "Presidential"
-        if "Governor" in blob:
-            return "Governorship"
-        if el.get("onModel"):
-            return str(el["onModel"])
-    return pick_text(p, "pu_type")   # fallback to any top-level field
-
-# ---------------------------------------------------------------------------
-# HTTP with small retry
-# ---------------------------------------------------------------------------
 def get_json(url, tries=4):
     last = None
     for i in range(tries):
@@ -129,122 +52,122 @@ def get_json(url, tries=4):
             req = urllib.request.Request(url, headers=UA)
             with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
                 return json.loads(r.read().decode("utf-8"))
-        except Exception as e:                      # noqa: BLE001 — want to retry on anything
+        except Exception as e:                       # noqa: BLE001
             last = e
             time.sleep(2 * (i + 1))
     raise RuntimeError(f"GET failed after {tries} tries: {url}\n  {last}")
 
-def as_list(payload):
-    """The API may return a bare list, or wrap it under data/results/elections/pus."""
+
+def data_of(payload):
+    if isinstance(payload, dict):
+        d = payload.get("data")
+        if isinstance(d, list):
+            return d
     if isinstance(payload, list):
         return payload
-    if isinstance(payload, dict):
-        for k in ("data", "results", "elections", "pus", "items", "polling_units"):
-            v = payload.get(k)
-            if isinstance(v, list):
-                return v
     return []
 
-def list_elections():
-    return as_list(get_json(f"{API}/elections?batch={BATCH}"))
 
-def list_pus(election_id):
-    # Some APIs paginate; handle ?page=N defensively, stop when a page is empty
-    # or when a page repeats the first page (the pagination bug we saw in Drive).
-    first = get_json(f"{API}/elections/{election_id}/pus")
-    pus = as_list(first)
-    if not pus:
-        return []
-    # if it looks paginated, walk pages until empty / repeat
-    seen_first = json.dumps(pus[0], sort_keys=True)[:200]
-    page = 2
-    while True:
-        try:
-            nxt = as_list(get_json(f"{API}/elections/{election_id}/pus?page={page}"))
-        except Exception:
-            break
-        if not nxt or json.dumps(nxt[0], sort_keys=True)[:200] == seen_first:
-            break
-        pus.extend(nxt)
-        page += 1
-        if page > 50:                               # hard safety stop
-            break
-    return pus
+def nm(x):
+    """A name string from a value that may be a name, or an object carrying one."""
+    if isinstance(x, dict):
+        return x.get("name") or x.get("old_name") or ""
+    return x or ""
 
-# ---------------------------------------------------------------------------
-# Probe — print the real shape so field names can be confirmed
-# ---------------------------------------------------------------------------
-def probe():
-    els = list_elections()
-    print(f"elections in batch {BATCH}: {len(els)}")
-    if not els:
-        print("  (none — check IREV_API / IREV_BATCH)"); return
-    e0 = els[0]
-    print("\nfirst election keys:", list(e0.keys()) if isinstance(e0, dict) else type(e0))
-    print(json.dumps(e0, indent=2)[:1200])
-    eid = pick(e0, "election_id")
-    print("\nresolved election_id ->", eid)
-    pus = list_pus(eid)
-    print(f"\npolling units in that election: {len(pus)}")
-    if pus:
-        p0 = pus[0]
-        print("first PU keys:", list(p0.keys()) if isinstance(p0, dict) else type(p0))
-        print(json.dumps(p0, indent=2)[:1500])
-        doc = pick(p0, "document")
-        print("\nresolved document ->", json.dumps(doc)[:400] if doc else None)
 
-# ---------------------------------------------------------------------------
-# Full run
-# ---------------------------------------------------------------------------
-def want_state(name):
-    return STATES == "ALL" or (name or "").upper() in {s.strip() for s in STATES.split(",")}
+def discover_batch():
+    """Read the batch value off the global election list (capped is fine - we
+    only need the batch id). Honour IREV_BATCH if set; else take the most common."""
+    if BATCH:
+        return BATCH
+    els = data_of(get_json(f"{API}/elections"))
+    batches = {}
+    for e in els:
+        b = e.get("batch")
+        if b is not None:
+            batches[str(b)] = batches.get(str(b), 0) + 1
+    if not batches:
+        raise RuntimeError("could not discover any batch from /elections")
+    # most frequent (and, on a tie, the lexically largest - newest yyyy-style)
+    return sorted(batches, key=lambda k: (batches[k], k))[-1]
+
+
+def state_elections(state_id, batch):
+    """All mock (batch) Senatorial+FC elections for one state, uncapped."""
+    els = data_of(get_json(f"{API}/elections?state_id={state_id}"))
+    out = []
+    for e in els:
+        if str(e.get("batch")) != str(batch):
+            continue
+        if e.get("onModel") == "Presidential":
+            continue
+        st = e.get("state") or {}
+        out.append({
+            "_id": e.get("_id"),
+            "onModel": e.get("onModel"),
+            "state_code": st.get("code"),
+            "state_name": st.get("name"),
+        })
+    return out
+
+
+def election_pus(e):
+    """(rows, uploaded_count) for one election. rows carry everything a bundle needs."""
+    rows = []
+    up = 0
+    for p in data_of(get_json(f"{API}/elections/{e['_id']}/pus")):
+        code = p.get("pu_code")
+        typ = TYPE_MAP.get(e["onModel"])
+        if not code or not typ:
+            continue
+        doc = p.get("document")
+        pu_obj = p.get("polling_unit") or {}
+        ward = nm(p.get("ward")) or nm(pu_obj.get("ward"))
+        lga = nm(pu_obj.get("lga")) or nm(p.get("lga"))
+        url = (doc or {}).get("url") or (doc or {}).get("file") or (doc or {}).get("path") or ""
+        tim = (doc or {}).get("updated_at") or p.get("updated_at") or ""
+        rows.append({
+            "key": f"{code}|{typ}",
+            "name": p.get("name") or "",
+            "ward": ward, "lga": lga, "state": e["state_name"],
+            "up": bool(doc), "url": url if doc else "", "time": tim if doc else "",
+        })
+        if doc:
+            up += 1
+    return rows, up
+
 
 def run():
     os.makedirs(OUTDIR, exist_ok=True)
-    els = list_elections()
-    coverage = {}          # "pucode|type" -> upload time (ONLY uploaded slots, to stay lean at nationwide scale)
-    places = {}            # "pucode|type" -> "PU name | ward | lga | state" (uploaded slots only)
-    dl = []                # (relpath, url) for uploaded sheets
-    docs = {}              # "pucode|type" -> EC8A image url (so the workspace can show each sheet)
+    batch = discover_batch()
+
+    # 1) gather every mock election across all 37 states (uncapped, per-state)
+    elections = []
+    with ThreadPoolExecutor(max_workers=WORKERS) as ex:
+        for els in ex.map(lambda sid: state_elections(sid, batch), range(1, 38)):
+            elections.extend(els)
+
+    # 2) pull PUs for every election, concurrently
+    coverage, places, dl = {}, {}, []
     n_pu = n_up = 0
-    for e in els:
-        est = pick_text(e, "election_state")
-        # If the election carries a state and it's out of scope, skip its PUs (saves work).
-        if est is not None and not want_state(est):
-            continue
-        eid = pick(e, "election_id")
-        if eid is None:
-            continue
-        for p in list_pus(eid):
-            st = est or pick_text(p, "pu_state")   # the election's state is reliable; the PU's is an id
-            if not want_state(st):
-                continue
-            code = pick_text(p, "pu_code"); typ = pu_type_of(p)
-            if not code or not typ:
-                continue
-            n_pu += 1
-            doc = pick(p, "document")
-            url = as_text(pick(doc, "doc_url")) if isinstance(doc, dict) else None
-            if not url:
-                continue                           # store ONLY uploaded slots (keeps the snapshot lean nationwide)
-            tim = as_text(pick(doc, "doc_time")) if isinstance(doc, dict) else None
-            key = f"{code}|{typ}"
-            n_up += 1
-            coverage[key] = tim or "uploaded"      # always truthy; the timestamp when known
-            places[key] = " | ".join(str(x) for x in (
-                pick_text(p, "pu_name") or "", pick_text(p, "pu_ward") or "",
-                pick_text(p, "pu_lga") or "", (st or "")))
-            uuid = os.path.splitext(os.path.basename(url))[0]
-            rel = f"irev_sheets/{(st or 'UNKNOWN').upper()}/{uuid}.jpg.jpg"   # matches the notebook
-            dl.append((rel, url))
-            docs[key] = url
+    with ThreadPoolExecutor(max_workers=WORKERS) as ex:
+        futs = {ex.submit(election_pus, e): e for e in elections}
+        for fut in as_completed(futs):
+            rows, up = fut.result()
+            n_pu += len(rows); n_up += up
+            for r in rows:
+                coverage[r["key"]] = r["time"] if r["up"] else ""
+                places[r["key"]] = " | ".join((r["name"], r["ward"], r["lga"], r["state"]))
+                if r["up"] and r["url"]:
+                    uuid = os.path.splitext(os.path.basename(r["url"]))[0]
+                    dl.append((f"irev_sheets/{(r['state'] or 'UNKNOWN').upper()}/{uuid}.jpg.jpg", r["url"]))
 
     now = datetime.now(timezone.utc).isoformat()
-    snap = {"generated": now, "batch": BATCH, "states": STATES,
-            "slots": n_pu, "uploaded": n_up,       # slots = all PUs seen; uploaded = those with a sheet
-            "coverage": coverage, "places": places, "docs": docs}
+    snap = {"generated": now, "batch": batch, "states": "ALL",
+            "slots": len(coverage), "uploaded": n_up,
+            "coverage": coverage, "places": places}
     latest = os.path.join(OUTDIR, "latest.json")
-    dated  = os.path.join(OUTDIR, datetime.now(timezone.utc).strftime("%Y-%m-%d") + ".json")
+    dated = os.path.join(OUTDIR, datetime.now(timezone.utc).strftime("%Y-%m-%d") + ".json")
     for path in (latest, dated):
         with open(path, "w") as f:
             json.dump(snap, f, indent=0, sort_keys=True)
@@ -252,13 +175,10 @@ def run():
         for rel, url in dl:
             f.write(f"{rel}\t{url}\n")
 
-    print(f"{now}  states={STATES}  slots={len(coverage)}  uploaded={n_up}/{n_pu}")
-    print(f"wrote {latest}")
-    print(f"wrote {dated}")
-    print(f"wrote {LISTOUT}  ({len(dl)} sheets)")
+    n_states = len({k.split('/')[0] for k in coverage})
+    print(f"{now}  batch={batch}  states_seen={n_states}  slots={len(coverage)}  uploaded={n_up}/{n_pu}  elections={len(elections)}")
+    print(f"wrote {latest}\nwrote {dated}\nwrote {LISTOUT} ({len(dl)} sheets)")
+
 
 if __name__ == "__main__":
-    if "--probe" in sys.argv:
-        probe()
-    else:
-        run()
+    run()
