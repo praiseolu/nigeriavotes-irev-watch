@@ -21,6 +21,14 @@ on:
         description: "Parallel readers (keep modest to respect the Gemini rate limit)"
         required: true
         default: "8"
+      model:
+        description: "Pin a Gemini model (blank = auto-probe, e.g. gemini-3.1-flash-lite)"
+        required: false
+        default: ""
+      readsdir:
+        description: "Output dir for read feeds (default reads; use reads-test for an A/B)"
+        required: true
+        default: "reads"
   # schedule:              # turn on once proven
   #   - cron: "17 */6 * * *"
 
@@ -50,6 +58,8 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           READ_LIMIT: ${{ github.event.inputs.limit }}
           READ_WORKERS: ${{ github.event.inputs.workers }}
+          GEMINI_MODEL: ${{ github.event.inputs.model }}
+          IREV_READS: ${{ github.event.inputs.readsdir }}
         run: |
           git config user.name  "irev-read"
           git config user.email "irev-read@users.noreply.github.com"
@@ -63,11 +73,11 @@ jobs:
           for code in $CODES; do
             echo "::group::state $code"
             IREV_READ_STATE="$code" python read_sheets.py || echo "state $code: read errored, continuing"
-            git add reads/ || true
+            git add -A || true
             if git diff --cached --quiet; then
               echo "no read changes for $code"
             else
-              git commit -m "read: state $code" || true
+              git commit -m "read: state $code (${{ github.event.inputs.readsdir }})" || true
               for try in 1 2 3; do
                 git pull --rebase --autostash origin main && git push && break
                 echo "push retry $try"; sleep 5
