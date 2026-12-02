@@ -2,20 +2,21 @@ name: Read sheets (Gemini from URL)
 
 # Reads uploaded EC8A sheets straight from their IReV URLs with Gemini
 # (no download), computes the read layer (figures, officers, anomalies) and
-# commits a per-state read feed the workspace overlays. Manual for now; a
-# schedule can be switched on once it's proven.
+# commits a per-state read feed the workspace overlays. state "all" reads
+# every state in turn, committing after each, so it is resumable and safe to
+# stop/restart. Manual for now; a schedule can be switched on once it's proven.
 
 on:
   workflow_dispatch:
     inputs:
       state:
-        description: "State to read (name or code, e.g. Bayelsa or 06)"
+        description: "State to read (name, code e.g. 06, or 'all' for every state)"
         required: true
-        default: "Bayelsa"
+        default: "all"
       limit:
-        description: "Max sheets this run (0 = all; use a small number to smoke-test first)"
+        description: "Max sheets PER STATE this run (0 = all)"
         required: true
-        default: "10"
+        default: "0"
       workers:
         description: "Parallel readers (keep modest to respect the Gemini rate limit)"
         required: true
@@ -33,6 +34,7 @@ concurrency:
 jobs:
   read:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
 
@@ -46,19 +48,30 @@ jobs:
       - name: Read sheets
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          IREV_READ_STATE: ${{ github.event.inputs.state }}
           READ_LIMIT: ${{ github.event.inputs.limit }}
           READ_WORKERS: ${{ github.event.inputs.workers }}
-        run: python read_sheets.py
-
-      - name: Commit read feed
         run: |
           git config user.name  "irev-read"
           git config user.email "irev-read@users.noreply.github.com"
-          git add reads/ || true
-          if git diff --cached --quiet; then
-            echo "no read changes to commit"
-          else
-            git commit -m "read: ${{ github.event.inputs.state }} (limit ${{ github.event.inputs.limit }})"
-            git push
-          fi
+          ST="${{ github.event.inputs.state }}"
+          case "$ST" in
+            all|All|ALL)
+              # every state except 06 Bayelsa (already read); resumable anyway
+              CODES="01 02 03 04 05 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37" ;;
+            *) CODES="$ST" ;;
+          esac
+          for code in $CODES; do
+            echo "::group::state $code"
+            IREV_READ_STATE="$code" python read_sheets.py || echo "state $code: read errored, continuing"
+            git add reads/ || true
+            if git diff --cached --quiet; then
+              echo "no read changes for $code"
+            else
+              git commit -m "read: state $code" || true
+              for try in 1 2 3; do
+                git pull --rebase --autostash origin main && git push && break
+                echo "push retry $try"; sleep 5
+              done
+            fi
+            echo "::endgroup::"
+          done
