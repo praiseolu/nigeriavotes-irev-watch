@@ -1,0 +1,64 @@
+name: Read sheets (Gemini from URL)
+
+# Reads uploaded EC8A sheets straight from their IReV URLs with Gemini
+# (no download), computes the read layer (figures, officers, anomalies) and
+# commits a per-state read feed the workspace overlays. Manual for now; a
+# schedule can be switched on once it's proven.
+
+on:
+  workflow_dispatch:
+    inputs:
+      state:
+        description: "State to read (name or code, e.g. Bayelsa or 06)"
+        required: true
+        default: "Bayelsa"
+      limit:
+        description: "Max sheets this run (0 = all; use a small number to smoke-test first)"
+        required: true
+        default: "10"
+      workers:
+        description: "Parallel readers (keep modest to respect the Gemini rate limit)"
+        required: true
+        default: "8"
+  # schedule:              # turn on once proven
+  #   - cron: "17 */6 * * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: read-sheets
+  cancel-in-progress: false
+
+jobs:
+  read:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install SDK
+        run: pip install --quiet google-genai
+
+      - name: Read sheets
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          IREV_READ_STATE: ${{ github.event.inputs.state }}
+          READ_LIMIT: ${{ github.event.inputs.limit }}
+          READ_WORKERS: ${{ github.event.inputs.workers }}
+        run: python read_sheets.py
+
+      - name: Commit read feed
+        run: |
+          git config user.name  "irev-read"
+          git config user.email "irev-read@users.noreply.github.com"
+          git add reads/ || true
+          if git diff --cached --quiet; then
+            echo "no read changes to commit"
+          else
+            git commit -m "read: ${{ github.event.inputs.state }} (limit ${{ github.event.inputs.limit }})"
+            git push
+          fi
