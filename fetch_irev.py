@@ -26,6 +26,11 @@ Coverage map shape (unchanged, what diff_report keys on):
   slot is present (uploaded or not), so len(coverage) == designated total.
   Types are "Senatorial" and "Federal Constituency" (the tokens the workspace
   joins on).
+    "docs": { "<PU code>|<type>": "<sheet image url>", ... }
+  REQUIRED by the workspace: loadFeed() rejects a feed with no (non-empty)
+  "docs", and parseFeed reads each uploaded sheet's image url from it. Only
+  uploaded slots appear here.
+    "places": { "<PU code>|<type>": "<pu> | <ward> | <lga> | <state>" }
 """
 
 import os, sys, json, time, urllib.request
@@ -148,7 +153,7 @@ def run():
             elections.extend(els)
 
     # 2) pull PUs for every election, concurrently
-    coverage, places, dl = {}, {}, []
+    coverage, places, docs, dl = {}, {}, {}, []
     n_pu = n_up = 0
     with ThreadPoolExecutor(max_workers=WORKERS) as ex:
         futs = {ex.submit(election_pus, e): e for e in elections}
@@ -159,13 +164,14 @@ def run():
                 coverage[r["key"]] = r["time"] if r["up"] else ""
                 places[r["key"]] = " | ".join((r["name"], r["ward"], r["lga"], r["state"]))
                 if r["up"] and r["url"]:
+                    docs[r["key"]] = r["url"]           # sheet image url the workspace reads
                     uuid = os.path.splitext(os.path.basename(r["url"]))[0]
                     dl.append((f"irev_sheets/{(r['state'] or 'UNKNOWN').upper()}/{uuid}.jpg.jpg", r["url"]))
 
     now = datetime.now(timezone.utc).isoformat()
     snap = {"generated": now, "batch": batch, "states": "ALL",
             "slots": len(coverage), "uploaded": n_up,
-            "coverage": coverage, "places": places}
+            "coverage": coverage, "places": places, "docs": docs}
     latest = os.path.join(OUTDIR, "latest.json")
     dated = os.path.join(OUTDIR, datetime.now(timezone.utc).strftime("%Y-%m-%d") + ".json")
     for path in (latest, dated):
