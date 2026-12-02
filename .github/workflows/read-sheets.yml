@@ -24,13 +24,13 @@ on:
       model:
         description: "Pin a Gemini model (blank = auto-probe, e.g. gemini-3.1-flash-lite)"
         required: false
-        default: ""
+        default: "gemini-3.1-flash-lite"
       readsdir:
         description: "Output dir for read feeds (default reads; use reads-test for an A/B)"
         required: true
         default: "reads"
-  # schedule:              # turn on once proven
-  #   - cron: "17 */6 * * *"
+  schedule:
+    - cron: "17 */6 * * *"   # every 6h: resume unread states, then keep feeds current
 
 permissions:
   contents: write
