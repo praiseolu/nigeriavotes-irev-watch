@@ -94,23 +94,63 @@ def get_json(url, tries=4):
 
 
 # --- Gemini --------------------------------------------------------------
+# Models that support reading an image straight from a URL (file_data/file_uri).
+# The 2.0 / 1.5 families and image/tts/embedding variants are excluded.
+PREF_MODELS = ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-flash-latest",
+               "gemini-2.5-flash-preview", "gemini-2.5-pro")
 _client = None
-def gemini():
+
+
+def _pick_model(cli):
+    """Discover a usable flash model from what THIS key+SDK actually offers,
+    rather than guessing a name the runner's SDK version may 404 on."""
+    if MODEL:
+        return MODEL
+    avail = []
+    try:
+        for m in cli.models.list():
+            nm = (getattr(m, "name", "") or "").split("/")[-1]
+            acts = getattr(m, "supported_actions", None) or getattr(m, "supported_generation_methods", None) or []
+            if nm and (not acts or "generateContent" in acts):
+                avail.append(nm)
+    except Exception as e:
+        print(f"models.list() failed: {str(e)[:120]}", file=sys.stderr)
+    if avail:
+        print("available models: " + ", ".join(avail[:25]), file=sys.stderr)
+    for p in PREF_MODELS:
+        if p in avail:
+            return p
+    bad = ("2.0", "1.5", "thinking", "tts", "image", "embedding", "live", "vision")
+    flash = [n for n in avail if "flash" in n.lower() and not any(b in n.lower() for b in bad)]
+    if flash:
+        return sorted(flash)[-1]
+    for p in PREF_MODELS:                       # blind probe if list() gave nothing useful
+        try:
+            cli.models.generate_content(model=p, contents="hi"); return p
+        except Exception as e:
+            print(f"probe {p}: {str(e)[:80]}", file=sys.stderr)
+    if avail:
+        return avail[0]
+    raise SystemExit("no usable Gemini model")
+
+
+def init_client():
+    """Create the client and settle the model ONCE, single-threaded, before any
+    worker runs. (Doing this inside worker threads races and closes the client.)"""
     global _client, MODEL
-    if _client is not None: return _client
     from google import genai
+    import google.genai as _gg
     key = os.environ.get("GEMINI_API_KEY")
     if not key: raise SystemExit("GEMINI_API_KEY not set")
     _client = genai.Client(api_key=key)
-    if not MODEL:
-        for m in ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-flash-latest"):
-            try:
-                _client.models.generate_content(model=m, contents="hi"); MODEL = m; break
-            except Exception as e:
-                print(f"model {m} unusable: {str(e)[:80]}", file=sys.stderr)
-        if not MODEL: raise SystemExit("no usable Gemini model")
+    print(f"google-genai {getattr(_gg, '__version__', '?')}", file=sys.stderr)
+    MODEL = _pick_model(_client)
     print(f"using model {MODEL}", file=sys.stderr)
     return _client
+
+
+def gemini():
+    return _client if _client is not None else init_client()
 
 
 PROMPT = (
@@ -274,6 +314,7 @@ def run():
     fout = open(store, "a")
     n_ok = n_fail = 0
     if pending:
+        init_client()                 # settle client + model ONCE before any worker runs
         with ThreadPoolExecutor(max_workers=WORKERS) as ex:
             futs = {ex.submit(read_one, k, u): k for k, u in pending}
             for fut in as_completed(futs):
