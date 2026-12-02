@@ -96,54 +96,14 @@ def get_json(url, tries=4):
 # --- Gemini --------------------------------------------------------------
 # Models that support reading an image straight from a URL (file_data/file_uri).
 # The 2.0 / 1.5 families and image/tts/embedding variants are excluded.
-# Preference order, most-wanted first. A model may be LISTED yet dead for this
-# key (e.g. "no longer available to new users"), and listing a name says nothing
-# about whether it can read an image straight from a URL -- so we actually probe
-# each candidate (a real URL read when we have a sample sheet) and take the first
-# that works, instead of trusting the name.
-PREF_MODELS = ("gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash",
-               "gemini-3.7-flash", "gemini-3.8-flash", "gemini-2.5-pro",
-               "gemini-2.5-flash", "gemini-flash-latest", "gemini-3-flash-preview")
-BAD_MODEL = ("1.5", "2.0", "thinking", "tts", "embedding", "image", "live", "vision",
-             "gemma", "antigravity", "nano", "deep-research", "argon", "carbon",
-             "hydrogen", "neon", "omni")
+PREF_MODELS = ("gemini-3-flash-preview", "gemini-2.5-flash", "gemini-flash-latest",
+               "gemini-2.5-flash-preview", "gemini-2.5-pro")
 _client = None
 
 
-def _probe_ok(cli, model, probe_url):
-    """True if `model` can actually be called -- with a real URL image read when a
-    sample sheet URL is given (so we also confirm URL-read support), else a text ping."""
-    from google.genai import types
-    try:
-        if probe_url:
-            cli.models.generate_content(
-                model=model,
-                contents=[types.Part.from_uri(file_uri=probe_url, mime_type="image/jpeg"),
-                          "Reply with the single word OK."])
-        else:
-            cli.models.generate_content(model=model, contents="hi")
-        return True
-    except Exception as e:
-        print(f"probe {model}: {str(e)[:90]}", file=sys.stderr)
-        return False
-
-
-def _candidates(avail):
-    """Ordered candidate models: preferred names first, then other flash models,
-    then pro models, then anything else -- all filtered to what's listed."""
-    cands = [p for p in PREF_MODELS if p in avail]
-    def add(extra):
-        for n in extra:
-            if n not in cands and not any(b in n.lower() for b in BAD_MODEL):
-                cands.append(n)
-    add(sorted(n for n in avail if "flash" in n.lower()))
-    add(sorted(n for n in avail if "pro" in n.lower()))
-    add(avail)
-    return cands
-
-
-def _pick_model(cli, probe_url=None):
-    """Settle on a model that THIS key can actually call for a URL image read."""
+def _pick_model(cli):
+    """Discover a usable flash model from what THIS key+SDK actually offers,
+    rather than guessing a name the runner's SDK version may 404 on."""
     if MODEL:
         return MODEL
     avail = []
@@ -156,16 +116,25 @@ def _pick_model(cli, probe_url=None):
     except Exception as e:
         print(f"models.list() failed: {str(e)[:120]}", file=sys.stderr)
     if avail:
-        print("available models: " + ", ".join(avail[:30]), file=sys.stderr)
-    cands = _candidates(avail) or list(PREF_MODELS)
-    print("probing (in order): " + ", ".join(cands[:12]), file=sys.stderr)
-    for c in cands:
-        if _probe_ok(cli, c, probe_url):
-            return c
-    raise SystemExit("no usable Gemini model (none passed the probe)")
+        print("available models: " + ", ".join(avail[:25]), file=sys.stderr)
+    for p in PREF_MODELS:
+        if p in avail:
+            return p
+    bad = ("2.0", "1.5", "thinking", "tts", "image", "embedding", "live", "vision")
+    flash = [n for n in avail if "flash" in n.lower() and not any(b in n.lower() for b in bad)]
+    if flash:
+        return sorted(flash)[-1]
+    for p in PREF_MODELS:                       # blind probe if list() gave nothing useful
+        try:
+            cli.models.generate_content(model=p, contents="hi"); return p
+        except Exception as e:
+            print(f"probe {p}: {str(e)[:80]}", file=sys.stderr)
+    if avail:
+        return avail[0]
+    raise SystemExit("no usable Gemini model")
 
 
-def init_client(probe_url=None):
+def init_client():
     """Create the client and settle the model ONCE, single-threaded, before any
     worker runs. (Doing this inside worker threads races and closes the client.)"""
     global _client, MODEL
@@ -175,7 +144,7 @@ def init_client(probe_url=None):
     if not key: raise SystemExit("GEMINI_API_KEY not set")
     _client = genai.Client(api_key=key)
     print(f"google-genai {getattr(_gg, '__version__', '?')}", file=sys.stderr)
-    MODEL = _pick_model(_client, probe_url)
+    MODEL = _pick_model(_client)
     print(f"using model {MODEL}", file=sys.stderr)
     return _client
 
@@ -345,7 +314,7 @@ def run():
     fout = open(store, "a")
     n_ok = n_fail = 0
     if pending:
-        init_client(pending[0][1])    # settle client + model ONCE (probing a real sheet URL)
+        init_client()                 # settle client + model ONCE before any worker runs
         with ThreadPoolExecutor(max_workers=WORKERS) as ex:
             futs = {ex.submit(read_one, k, u): k for k, u in pending}
             for fut in as_completed(futs):
