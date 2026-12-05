@@ -20459,8 +20459,8 @@
 "21/08/02/018|Senatorial": "",
 "21/08/03/001|Federal Constituency": "",
 "21/08/03/001|Senatorial": "",
-"21/08/03/004|Federal Constituency": "",
-"21/08/03/004|Senatorial": "",
+"21/08/03/004|Federal Constituency": "2026-12-04T16:02:03.354Z",
+"21/08/03/004|Senatorial": "2026-12-04T16:02:03.357Z",
 "21/08/04/015|Federal Constituency": "2026-12-04T10:56:02.587Z",
 "21/08/04/015|Senatorial": "2026-12-04T10:54:02.334Z",
 "21/08/04/017|Federal Constituency": "2026-12-04T09:38:03.143Z",
@@ -54169,6 +54169,8 @@
 "21/08/02/011|Senatorial": "https://inc-s3-cache.incportals.com/cached/express/results/3019/22/455/5181/70655/37e00c71-16b8-4532-88c5-64d08a07d9c3.jpg",
 "21/08/03/001|Federal Constituency": "https://inc-s3-cache.incportals.com/cached/express/results/3020/22/455/5182/70660/bffc1fd6-f83d-4c1a-af81-7e22f90f4e2c.jpg",
 "21/08/03/001|Senatorial": "https://inc-s3-cache.incportals.com/cached/express/results/3019/22/455/5182/70660/eab88e54-ef25-4b12-8ab8-0130fa2ac52d.jpg",
+"21/08/03/004|Federal Constituency": "https://inc-s3-cache.incportals.com/cached/express/results/3020/22/455/5182/70663/5222806f-12c1-47e2-bb80-be0f36ec969e.jpg",
+"21/08/03/004|Senatorial": "https://inc-s3-cache.incportals.com/cached/express/results/3019/22/455/5182/70663/346933eb-d2f8-4fa5-a0dc-0435ffcdca8b.jpg",
 "21/08/04/015|Federal Constituency": "https://inc-s3-cache.incportals.com/cached/express/results/3020/22/455/5183/70682/85670592-a600-4643-ab26-64dc9d8af091.jpg",
 "21/08/04/015|Senatorial": "https://inc-s3-cache.incportals.com/cached/express/results/3019/22/455/5183/70682/d3b6f748-c0b6-4543-9793-f11a37546df4.jpg",
 "21/08/04/017|Federal Constituency": "https://inc-s3-cache.incportals.com/cached/express/results/3020/22/455/5183/648892/302c5849-1a72-474b-bb83-d38b2ca6b90f.jpg",
@@ -65430,7 +65432,7 @@
 "37/06/12/002|Federal Constituency": "https://inc-s3-cache.incportals.com/cached/express/results/3020/15/281/3295/42385/4275ad7b-5a5b-4f44-a645-594077e58796.jpg",
 "37/06/12/002|Senatorial": "https://inc-s3-cache.incportals.com/cached/express/results/3019/15/281/3295/42385/83a78119-d00d-4116-a75a-be36e6456197.jpg"
 },
-"generated": "2026-12-04T15:13:44.310043+00:00",
+"generated": "2026-12-05T15:56:02.595528+00:00",
 "places": {
 "01/01/01/005|Federal Constituency": "ABIA POLY - ABIA POLY I | EZIAMA | ABA NORTH | ABIA",
 "01/01/01/005|Senatorial": "ABIA POLY - ABIA POLY I | EZIAMA | ABA NORTH | ABIA",
@@ -100663,5 +100665,5 @@
 },
 "slots": 35228,
 "states": "ALL",
-"uploaded": 30198
+"uploaded": 30200
 }
